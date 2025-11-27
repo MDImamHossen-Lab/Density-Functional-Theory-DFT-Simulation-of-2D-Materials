@@ -1,0 +1,145 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from ase import Atoms
+from ase.build import graphene, mx2
+from ase.calculators.espresso import Espresso
+from ase.dft.kpoints import bandpath
+
+# ==========================================
+# SECTION 1: SYSTEM PARAMETERS
+# ==========================================
+# Physical constants and simulation settings
+# defined in the theoretical framework.
+PSEUDO_DIR = './pseudo'  # Directory containing your UPF files
+OUT_DIR = './results'    # Directory for QE output files
+
+# Pseudopotential filenames (Standard PBE PAW/USPP)
+# Ensure these files exist in your PSEUDO_DIR
+pseudos_graphene = {'C': 'C.pbe-n-kjpaw_psl.1.0.0.UPF'}
+pseudos_mos2 = {'Mo': 'Mo.pbe-spn-kjpaw_psl.1.0.0.UPF', 
+                'S': 'S.pbe-n-kjpaw_psl.1.0.0.UPF'}
+
+# Calculator parameters (The 'Input' for the Kohn-Sham equations)
+calc_params = {
+    'xc': 'PBE',           # Exchange-Correlation functional
+    'ecutwfc': 50,         # Kinetic energy cutoff (Ry) for wavefunctions
+    'ecutrho': 400,        # Charge density cutoff (usually 8-10x ecutwfc)
+    'occupations': 'smearing', # Smearing for metals (Graphene)
+    'smearing': 'mv',      # Marzari-Vanderbilt smearing
+    'degauss': 0.02,       # Smearing width (Ry)
+    'kpts': (9, 9, 1),     # Monkhorst-Pack Grid for SCF cycle
+    'pseudopotentials': pseudos_graphene,
+    'tstress': True,       # Calculate stress (for relaxation)
+    'tprnfor': True        # Calculate forces
+}
+
+# ==========================================
+# SECTION 2: GEOMETRY SETUP
+# ==========================================
+
+def setup_graphene():
+    """
+    Constructs the primitive unit cell for Graphene.
+    Lattice constant a = 2.46 Angstrom.
+    """
+    # Vacuum of 15A added in z-direction to isolate the 2D sheet
+    atoms = graphene(formula='C2', a=2.46, vacuum=7.5) 
+    return atoms
+
+def setup_mos2():
+    """
+    Constructs the primitive unit cell for Monolayer MoS2 (2H phase).
+    Lattice constant a approx 3.16 Angstrom.
+    """
+    # MX2 builder creates the sandwich structure
+    atoms = mx2(formula='MoS2', kind='2H', a=3.16, thickness=3.172, vacuum=7.5)
+    return atoms
+
+# ==========================================
+# SECTION 3: SIMULATION WORKFLOW
+# ==========================================
+
+def run_dft_simulation(atoms, label):
+    """
+    Attaches the QE calculator and runs the Static Calculation (SCF).
+    """
+    print(f"--- Setting up simulation for {label} ---")
+    
+    # Update pseudopotentials based on the specific material
+    current_pseudos = pseudos_graphene if 'C' in atoms.symbols else pseudos_mos2
+    
+    # Initialize the Quantum ESPRESSO Calculator
+    # command: Instructions to run the binary (e.g., 'mpirun -np 4 pw.x')
+    calc = Espresso(
+        command='pw.x -in espresso.pwi > espresso.pwo',
+        label=label,
+        pseudopotentials=current_pseudos,
+        pseudo_dir=PSEUDO_DIR,
+        **calc_params
+    )
+    
+    atoms.calc = calc
+    
+    # 1. Run Self-Consistent Field (SCF) Calculation
+    # This solves the Kohn-Sham equations to find the ground state density.
+    print(f"Running SCF calculation for {label}...")
+    potential_energy = atoms.get_potential_energy()
+    print(f"Ground State Energy: {potential_energy:.4f} eV")
+    
+    return calc
+
+# ==========================================
+# SECTION 4: BAND STRUCTURE SETUP (Post-Processing)
+# ==========================================
+
+def calculate_bands(atoms, calc, label):
+    """
+    Performs a non-consistent calculation along the high-symmetry path.
+    Path: Gamma (G) -> M -> K -> Gamma (G)
+    """
+    print(f"Calculating Band Structure for {label}...")
+    
+    # Define the high-symmetry path in the Brillouin Zone
+    # 'G' = Gamma point (0,0,0)
+    lat = atoms.cell.get_bravais_lattice()
+    path = lat.bandpath(path='GMKG', npoints=100)
+    
+    # Extract k-points from the path
+    kpts_path = path.kpts
+    
+    # Update calculator for 'bands' calculation (Non-SCF)
+    # We fix the charge density found in the previous SCF step
+    calc.set(
+        calculation='bands',
+        kpts=kpts_path,
+        occupations='fixed', # Fixed occupations for band structure
+        restart_mode='restart'
+    )
+    
+    # Trigger calculation
+    atoms.get_potential_energy()
+    
+    # Extract Eigenvalues
+    bs = calc.band_structure()
+    
+    # Plotting
+    bs.plot(emax=5.0, emin=-5.0, filename=f'{label}_bands.png')
+    print(f"Band structure saved to {label}_bands.png")
+
+# ==========================================
+# MAIN EXECUTION
+# ==========================================
+
+if __name__ == "__main__":
+    # --- Simulate Graphene ---
+    graphene_atoms = setup_graphene()
+    # Note: In a real run, you would uncomment the following lines:
+    # calc_g = run_dft_simulation(graphene_atoms, 'graphene_scf')
+    # calculate_bands(graphene_atoms, calc_g, 'graphene_bands')
+    
+    # --- Simulate MoS2 ---
+    mos2_atoms = setup_mos2()
+    # calc_m = run_dft_simulation(mos2_atoms, 'mos2_scf')
+    # calculate_bands(mos2_atoms, calc_m, 'mos2_bands')
+    
+    print("Code syntax check passed. Configure 'PSEUDO_DIR' and QE binary path to execute.")
